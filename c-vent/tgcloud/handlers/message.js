@@ -9,8 +9,9 @@ import {
   MAX_TEXT_LENGTH, MAX_CAPTION_LENGTH, isAdmin, escapeError,
 } from '../lib/config.js';
 import {
-  notifySubmissionAdmins, notifyReplyAdmins, notifySubmissionAdmin, notifyReplyAdmin,
+  notifySubmissionAdmins, notifyReplyAdmins, notifySubmissionAdmin, notifyReplyAdmin, moderationFlags,
 } from '../lib/moderation.js';
+import { publishConfession, publishAnonymousReply } from '../lib/publishing.js';
 
 const now = () => new Date();
 const timeOf = value => value instanceof Date ? value.getTime() : new Date(value).getTime();
@@ -59,15 +60,16 @@ async function getLiveSession(userId) {
 
 function extractPayload(message) {
   const photo = message.photo?.at(-1);
+  const video = message.video;
   const voice = message.voice;
   const audio = message.audio;
   const documentAudio = message.document && (
     String(message.document.mime_type || '').toLowerCase().startsWith('audio/') ||
     /\.(mp3|m4a|wav|ogg|flac|aac|opus)$/i.test(String(message.document.file_name || ''))
   ) ? message.document : null;
-  const media = photo || voice || audio || documentAudio;
+  const media = photo || video || voice || audio || documentAudio;
   return {
-    mediaType: photo ? 'photo' : voice ? 'voice' : audio ? 'audio' : documentAudio ? 'document_audio' : null,
+    mediaType: photo ? 'photo' : video ? 'video' : voice ? 'voice' : audio ? 'audio' : documentAudio ? 'document_audio' : null,
     mediaFileId: media?.file_id || null,
     photoFileId: photo?.file_id || null,
     content: String(message.caption ?? message.text ?? '').trim(),
@@ -99,7 +101,7 @@ async function startAnonymousReply(userId, chatId, publicNumber) {
   }).run();
   await api.sendMessage({ chat_id: chatId, text:
     `💬 You’re replying anonymously to C Vent #${publicNumber}.\n\n` +
-    'Send your text, photo, voice note, or audio file here. A moderator will review it before it appears in the discussion.\n\n' +
+    'Send your text, photo, video, voice note, or audio file here. A moderator will review it before it appears in the discussion.\n\n' +
     'Your Telegram name and username will not be shown with the public reply. Use /cancel if you change your mind.'
   });
 }
@@ -143,6 +145,21 @@ export default async function (message) {
     }
     return;
   }
+  
+  if (command === '/topicid') {
+  if (isPrivate) {
+    await api.sendMessage({
+      chat_id: chatId,
+      text: 'Run /topicid inside the C Vent group topic.'
+    });
+  } else {
+    await api.sendMessage({
+      chat_id: chatId,
+      text: `Group ID: ${chatId}\nTopic ID: ${message.message_thread_id ?? 'No topic ID detected'}`
+    });
+  }
+  return;
+}
 
   if (!isPrivate) return; // All confession and reply content must arrive in private chat.
 
@@ -159,32 +176,31 @@ export default async function (message) {
     }
     await api.sendMessage({ chat_id: chatId, text:
       '👋 Welcome to C Vent!\n\n' +
-      'This is our section’s anonymous message drop-off spot. Got something to say but feel shy or worried about being judged? You can share it here. Only God can judge us 😁\n\n' +
-      'Choose a category and send text, a photo, a voice note, or an audio file. Confessions and replies are reviewed by human moderators before they appear in the group. Be honest, be kind, and have fun — without exposing anyone’s private information.\n\n' +
+      'This is our section’s anonymous message drop-off spot. Got something to say but feel shy or worried about being judged? You can share it here. Only God can judge us 😁.\n\n' +
+      'Choose a category and send text, a photo, a video, a voice note, or an audio file. Confessions and normal anonymous replies publish automatically; flagged messages wait for moderator review. Be honest, kind, and have fun without exposing anyone’s private information.\n\n' +
       '📝 /confess — Start an anonymous confession\n' +
-      '❌ /cancel — Cancel your current draft\n' +
       '💬 /contact — Get moderator help\n' +
-      '❓ /help — Show these instructions\n\n' +
-      'You can reply anonymously by tapping Reply on a C Vent post. Your public reply is posted by the bot, not from your Telegram account. Telegram still processes your private chat, and writing or media may reveal identity, so avoid identifying details.'
+      '❓ /help — Show how the bot works\n\n' +
+      'You can reply anonymously by tapping Reply on a C Vent post. Your public reply is posted by the bot, not from your Telegram account.'
     });
     return;
   }
 
   if (command === '/help') {
     await api.sendMessage({ chat_id: chatId, text:
-      '💛 Here’s how C Vent works:\n\n' +
+      '⚡️ Here’s how C Vent works:\n\n' +
       '• /confess — choose one category and send your message.\n' +
       '• Reply button — send an anonymous reply privately to the bot.\n' +
       '• View Replies — open the original post and its discussion.\n' +
       '• /cancel — clear an unfinished confession or reply.\n' +
       '• /contact — ask a moderator for help.\n\n' +
-      'Every confession and reply needs human approval. Public replies are posted by C Vent, without your Telegram name or username. Please keep it respectful and don’t share private or identifying information.'
+      'Confessions and normal anonymous replies publish automatically. Messages flagged by basic safety checks wait for a moderator to approve or reject them. Public posts are shared by C Vent, without your Telegram name or username. Please keep it respectful and don’t share private or identifying information.'
     });
     return;
   }
 
   if (command === '/contact') {
-    await api.sendMessage({ chat_id: chatId, text: '💬 Need a hand? Contact a trusted C Vent moderator privately. If one moderator is unavailable, another moderator can help keep the review queue moving.' });
+    await api.sendMessage({ chat_id: chatId, text: '💬 Need a hand? Contact a trusted C Vent moderator or class admin privately. If one moderator is unavailable, another moderator can help keep the review queue moving.' });
     return;
   }
 
@@ -235,7 +251,7 @@ export default async function (message) {
   if (command === '/confess') {
     await db.delete(user_sessions).where(eq(user_sessions.user_id, userId)).run();
     await db.insert(user_sessions).values({ user_id: userId, state: 'selecting_category', categories: [], target_submission_id: null, updated_at: now() }).run();
-    await api.sendMessage({ chat_id: chatId, text: '📝 First, choose one category. Then send your text, photo, voice note, or audio file. You can add a caption to media if you like.', reply_markup: { inline_keyboard: [
+    await api.sendMessage({ chat_id: chatId, text: '📝 First, choose one category. Then send your text, photo, video, voice note, or audio file. You can add a caption to media if you like. Confessions publish automatically.', reply_markup: { inline_keyboard: [
       [{ text: '🎓 Education', callback_data: 'cat:education' }, { text: '🔥 Roast', callback_data: 'cat:roast' }],
       [{ text: '💭 Other', callback_data: 'cat:other' }],
       [{ text: 'Cancel', callback_data: 'cat:cancel' }],
@@ -265,7 +281,7 @@ export default async function (message) {
 
     const payload = extractPayload(message);
     if (!payload.hasPayload) {
-      await api.sendMessage({ chat_id: chatId, text: 'Please send text, a photo, a voice note, or an audio file. You can add a caption to media too.' });
+      await api.sendMessage({ chat_id: chatId, text: 'Please send text, a photo, a video, a voice note, or an audio file. You can add a caption to media too.' });
       return;
     }
     if (payload.content.length > (payload.mediaType ? MAX_CAPTION_LENGTH : MAX_TEXT_LENGTH)) {
@@ -286,22 +302,36 @@ export default async function (message) {
         await api.sendMessage({ chat_id: chatId, text: 'That discussion is no longer available. Your draft session has been cleared.' });
         return;
       }
+      const flags = moderationFlags(payload.content, payload.mediaType);
+      const needsReview = flags.length > 0;
       const inserted = await db.insert(anonymous_replies).values({
         submission_id: parent.id,
         content: payload.content,
         media_type: payload.mediaType,
         media_file_id: payload.mediaFileId,
-        status: 'pending',
+        status: needsReview ? 'pending' : 'publishing',
         submitted_at: now(),
       }).returning().run();
       const reply = Array.isArray(inserted) ? inserted[0] : inserted;
       if (!reply?.id) throw new Error('Database did not return the anonymous reply ID');
       await db.delete(user_sessions).where(eq(user_sessions.user_id, userId)).run();
-      await api.sendMessage({ chat_id: chatId, text: '💛 Your anonymous reply is in the review queue. A moderator will check it before it appears under the original post. Thanks for joining the conversation.' });
-      try { await notifyReplyAdmins(reply, parent, ADMIN_IDS); }
-      catch (notifyError) {
-        console.error('Reply moderator notification failed:', escapeError(notifyError));
-        await api.sendMessage({ chat_id: chatId, text: 'Your reply is saved, but the moderator notification needs attention. Please don’t resend it; a moderator can recover it with /queue.' });
+      if (needsReview) {
+        await api.sendMessage({ chat_id: chatId, text: '🛡️ Your reply is saved and waiting for a moderator to review a possible content flag. It has not been deleted or automatically rejected.' });
+        try { await notifyReplyAdmins(reply, parent, ADMIN_IDS); }
+        catch (notifyError) {
+          console.error('Reply moderator notification failed:', escapeError(notifyError));
+          await api.sendMessage({ chat_id: chatId, text: 'Your reply is saved, but the moderator notification needs attention. Please don’t resend it; a moderator can recover it with /queue.' });
+        }
+        return;
+      }
+      try {
+        await publishAnonymousReply(reply, parent);
+        await api.sendMessage({ chat_id: chatId, text: '📣 Your anonymous reply has been published under C Vent #' + parent.public_number + '. Keep the conversation respectful!' });
+      } catch (publishError) {
+        console.error('Automatic anonymous reply publishing failed:', publishError?.stack ?? escapeError(publishError));
+        await api.sendMessage({ chat_id: chatId, text: 'Your reply is saved, but publishing needs moderator attention. Please do not resend it; a moderator can inspect it with /queue.' });
+        try { await notifyReplyAdmins(reply, parent, ADMIN_IDS); }
+        catch (notifyError) { console.error('Reply recovery notification failed:', escapeError(notifyError)); }
       }
       return;
     }
@@ -311,24 +341,40 @@ export default async function (message) {
       await api.sendMessage({ chat_id: chatId, text: 'I couldn’t find your category. Please send /confess and choose one again.' });
       return;
     }
+    const flags = moderationFlags(payload.content, payload.mediaType);
+    const needsReview = flags.length > 0;
     const inserted = await db.insert(submissions).values({
       categories,
       content: payload.content,
       photo_file_id: payload.photoFileId,
       media_type: payload.mediaType,
       media_file_id: payload.mediaFileId,
-      status: 'pending',
+      status: needsReview ? 'pending' : 'publishing',
       submitted_at: now(),
     }).returning().run();
     const submission = Array.isArray(inserted) ? inserted[0] : inserted;
     if (!submission?.id) throw new Error('Database did not return the submission ID');
 
     await db.delete(user_sessions).where(eq(user_sessions.user_id, userId)).run();
-    await api.sendMessage({ chat_id: chatId, text: '✅ Your confession has reached the review queue. The moderators will check it before it is shared. Thanks for trusting C Vent. 💛' });
-    try { await notifySubmissionAdmins(submission, ADMIN_IDS); }
-    catch (notifyError) {
-      console.error('Confession moderator notification failed:', escapeError(notifyError));
-      await api.sendMessage({ chat_id: chatId, text: 'Your confession is saved, but the moderator notification needs attention. Please don’t resend it; a moderator can recover it with /queue.' });
+    if (needsReview) {
+      await api.sendMessage({ chat_id: chatId, text: '🛡️ Your confession is saved and waiting for a moderator to review a possible content flag. It has not been automatically rejected or deleted.' });
+      try { await notifySubmissionAdmins(submission, ADMIN_IDS); }
+      catch (notifyError) {
+        console.error('Confession moderator notification failed:', escapeError(notifyError));
+        await api.sendMessage({ chat_id: chatId, text: 'Your confession is saved, but moderator notification needs attention. Please do not resend it; a moderator can recover it with /queue.' });
+      }
+      return;
+    }
+    await api.sendMessage({ chat_id: chatId, text: '✅ Your confession was received and is being published to C Vent automatically. Thanks for trusting C Vent.' });
+    try {
+      const published = await publishConfession(submission);
+      await api.sendMessage({ chat_id: chatId, text: `📣 Your confession has been published anonymously in the Section C group as #${published.number}.` });
+    } catch (publishError) {
+      console.error('Automatic confession publishing failed:', publishError?.stack ?? escapeError(publishError));
+      // Keep the saved confession. Notify moderators for manual recovery; never auto-delete or auto-reject it.
+      try { await notifySubmissionAdmins(submission, ADMIN_IDS); }
+      catch (notifyError) { console.error('Confession recovery notification failed:', escapeError(notifyError)); }
+      await api.sendMessage({ chat_id: chatId, text: 'Your confession is saved, but publishing needs moderator attention. Please do not resend it; a moderator can inspect the saved item with /queue.' });
     }
   } catch (error) {
     console.error('Private message handler failed:', error?.stack ?? String(error));

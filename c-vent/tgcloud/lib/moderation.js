@@ -6,8 +6,9 @@ export function moderationFlags(content, mediaType) {
   const text = String(content || '').toLowerCase();
   if ((text.match(/https?:\/\//g) || []).length > 2) flags.push('Several links');
   if (/(.)\1{11,}/u.test(text)) flags.push('Unusually repeated characters');
+  if (/\b(kill you|i will hurt you|go kill yourself|i will find you and hurt you)\b/i.test(text)) flags.push('Possible threat or encouragement of harm');
+  if (/\b(doxx|doxing|home address is|phone number is)\b/i.test(text)) flags.push('Possible private-information exposure');
   if (FLAG_TERMS.some(term => term && text.includes(String(term).toLowerCase()))) flags.push('Configured keyword match');
-  if (mediaType) flags.push('Media needs human review');
   return flags;
 }
 
@@ -28,6 +29,9 @@ async function sendReviewCard(adminId, { title, category, content, mediaType, me
   const caption = reviewCaption(title, category, content, mediaType);
   if (mediaType === 'photo' && mediaFileId) {
     return api.sendPhoto({ chat_id: adminId, photo: mediaFileId, caption: caption.slice(0, 950), reply_markup: keyboard });
+  }
+  if (mediaType === 'video' && mediaFileId) {
+    return api.sendVideo({ chat_id: adminId, video: mediaFileId, caption: caption.slice(0, 950), reply_markup: keyboard });
   }
   if (mediaType === 'voice' && mediaFileId) {
     return api.sendVoice({ chat_id: adminId, voice: mediaFileId, caption: caption.slice(0, 950), reply_markup: keyboard });

@@ -2,7 +2,8 @@
 // and have opened the bot at least once (pressed Start).
 export const ADMIN_IDS = [6545688842];
 
-export const GROUP_ID = '-1003435921044'; // Replace with the real Section C group ID before launch.
+export const GROUP_ID = '-1003069204438'; // Replace with the real Section C group ID before launch.y
+export const C_VENT_TOPIC_ID = 2319;
 export const GROUP_USERNAME = ''; // Optional, without @. Leave blank for private groups.
 export const BOT_USERNAME = 'AASTU_C_Vent_Bot'; // Without @; used for anonymous Reply deep links.
 
